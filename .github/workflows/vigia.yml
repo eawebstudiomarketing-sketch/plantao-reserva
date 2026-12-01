@@ -1,0 +1,48 @@
+# Vigia reserva do Plantão automático. Repositório PÚBLICO de propósito: Actions é grátis e
+# ilimitado em repo público. Endereço e e-mail ficam em segredos (nada sensível aqui).
+# Estado (caiu/ok) guardado em estado.txt: só faz commit quando muda → um e-mail ao cair e um ao voltar.
+name: Vigia reserva
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  vigiar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - name: Conferir VPS e plantão
+        env:
+          SAUDE_URL: ${{ secrets.SAUDE_URL }}
+          ALERTA_EMAIL: ${{ secrets.ALERTA_EMAIL }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+        run: |
+          ok=0; resp=""
+          for i in 1 2 3; do
+            resp=$(curl -s -m 20 "$SAUDE_URL" || true)
+            if echo "$resp" | grep -q '"ok":true'; then ok=1; break; fi
+            sleep 40
+          done
+          antes=$(cat estado.txt 2>/dev/null || echo ok)
+          mandar() {
+            jq -n --arg s "$1" --arg h "$2" --arg to "$ALERTA_EMAIL" '{from:"Plantão MC <contato@mcadvogados.app.br>", to:[$to], subject:$s, html:$h}' \
+              | curl -s -X POST https://api.resend.com/emails -H "Authorization: Bearer $RESEND_API_KEY" -H 'content-type: application/json' -d @- >/dev/null
+          }
+          novo=$antes
+          if [ "$ok" = 0 ] && [ "$antes" = ok ]; then
+            if [ -z "$resp" ]; then o_que="A VPS não responde (pode ter caído ou vencido)."; else o_que="A VPS responde, mas o plantão está parado ou travado."; fi
+            mandar "🔴 Plantão MC: VPS fora do ar" "<p><b>$o_que</b></p><p>Enquanto isso ficam fora: WhatsApp do escritório (Agente MC), avisos do plantão, robôs de andamentos, DJEN e marcas.</p><p><b>O que fazer:</b> 1) abrir o <a href='https://hpanel.hostinger.com'>hPanel da Hostinger</a> e ver se a VPS está ligada e paga; 2) se estiver, abrir o ARCH no notebook e pedir: <i>\"a VPS caiu, verifica\"</i>.</p>"
+            novo=caiu
+          elif [ "$ok" = 1 ] && [ "$antes" = caiu ]; then
+            mandar "✅ Plantão MC: VPS voltou" "<p>A VPS e o plantão voltaram a responder.</p>"
+            novo=ok
+          fi
+          if [ "$novo" != "$antes" ]; then
+            echo "$novo" > estado.txt
+            git config user.name "vigia"; git config user.email "vigia@users.noreply.github.com"
+            git add estado.txt && git commit -qm "estado: $novo" && git push -q
+          fi
+          echo "resultado: $novo"
